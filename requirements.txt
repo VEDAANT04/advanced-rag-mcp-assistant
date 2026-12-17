@@ -8,5 +8,7 @@ python-dotenv>=1,<2
 # Official Google Gen AI SDK
 google-genai>=3,<4
 streamlit>=1.48,<2
+# Official MCP Python SDK v2 (local stdio server)
+mcp==2.3.0
 # Offline tests
 pytest>=8,<10

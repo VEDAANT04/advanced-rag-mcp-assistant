@@ -5,11 +5,11 @@
 This foundation extracts text from PDFs, splits pages, computes local embeddings,
 and persists chunks in ChromaDB. Phase 1B adds semantic passage retrieval.
 Phase 1C adds grounded Gemini answers. Phase 2 adds a Streamlit document QA interface.
-MCP and FastAPI remain reserved for later phases.
+Phase 3 adds a local stdio MCP server. FastAPI remains reserved for a later phase.
 All code was written independently; no reference repository code was copied.
 
-Target: Python 3.11 or newer. Dependencies use bounded ranges, not a verified
-lockfile. No Python commands, installation or tests were run by the assistant.
+Target: Python 3.11 or newer. Dependencies use bounded ranges plus an exact MCP
+SDK pin, not a verified lockfile. See Phase 3 for current setup and test status.
 
 ## Manual commands (PowerShell)
 
@@ -75,7 +75,7 @@ can truncate unusually dense chunks; character counts are not token counts.
 | tests/test_chunking.py | Tests defaults, custom overlap, text reconstruction, page separation, metadata and invalid settings |
 | data/.gitkeep | Keeps the initially empty input directory in Git |
 | .env.example | Optional configuration template without secrets |
-| requirements.txt | Direct runtime packages plus pytest; excludes LLM/MCP/web frameworks |
+| requirements.txt | RAG dependencies, Google Gen AI SDK, Streamlit, official MCP SDK 2.3.0, and pytest; no FastAPI dependency |
 | README.md | Setup, commands, design and limitations |
 
 Test functions each describe their expected behavior in their docstrings. They
@@ -550,3 +550,143 @@ of final answer calls. Run manually:
 ```
 
 The assistant did not run Python or tests. Gemini timeout and final generation are unchanged.
+
+## Phase 3: local MCP server
+
+The official MCP Python SDK v2 is pinned to `mcp==2.3.0`. This integration uses
+`MCPServer` from `mcp.server`, not the v1 `FastMCP` import or the separate
+`fastmcp` package. Python 3.11+ remains the project target.
+
+The server exposes exactly three tools:
+
+| Tool | Inputs | Structured output |
+| --- | --- | --- |
+| `search_documents` | `query`, `top_k=5`, `retrieval_mode="basic"` | `passages`; advanced mode also returns `queries`, `expansion_status` and optional `expansion_error` |
+| `answer_question` | `question`, `top_k=5`, `retrieval_mode="basic"` | Existing `answer`, numbered `sources`, optional advanced `retrieval_info` |
+| `list_documents` | None | `documents`, each with `document_id`, `filename`, `chunk_count` |
+
+Both search and answer accept `basic` or `advanced`. Basic search calls the
+existing `retrieve()` function; advanced search calls `advanced_retrieve()`.
+Answering calls the existing `generation.answer_question()` pipeline, preserving
+grounding, source metadata, Gemini timeout and fallback behavior. RRF scores and
+distances are ranking signals, not confidence estimates. An empty collection
+returns empty search/list results or the existing insufficient-information answer.
+
+`document_catalog.list_indexed_documents()` opens the configured existing
+collection with `embedding_function=None` and reads only IDs and metadata in
+batches of 256. It groups by content-based `document_id`, not filename. If several
+stored filenames share an ID, the lexicographically first name is representative.
+`chunk_count` counts stored records, including partial indexing; it does not certify
+completion or report total PDF pages. Listing does not import the embedding or
+Gemini backends, download models, create collections or index documents. Listing
+assumes indexing is idle; concurrent writes can make an inventory inconsistent.
+Missing storage/collections are errors, distinct from an existing empty collection.
+
+All tools use existing configuration, including `CHROMA_PERSIST_DIRECTORY` and
+`CHROMA_COLLECTION`; there is no hard-coded collection name. Keep the configuration
+that selects your verified collection. The backend loads project `.env` at runtime
+and preserves existing shell variables. Do not put credentials in client arguments
+or tool inputs. No new credentials or MCP-specific environment variables are needed.
+
+### Setup and stdio launch
+
+The dependency entry is provided in `requirements.txt`; these commands are manual
+setup instructions, not a claim that dependencies have been installed. Use a working
+project environment and activate it before running these commands from the project
+root. If `.venv` cannot find its base Python, repair that environment separately.
+
+```powershell
+# From the parent workspace, if needed:
+Set-Location -LiteralPath .\advanced-rag-mcp-assistant
+python -m pip install -r requirements.txt
+python -B -m app.mcp_server
+```
+
+The server waits for an MCP client over stdin/stdout; there is no HTTP port or
+interactive prompt. Normally the MCP host launches it as a subprocess. Configure
+a host that supports stdio with the absolute path to the working environment's
+`python.exe`, arguments `-B -m app.mcp_server`, and the project directory as its
+working directory. Working-directory configuration is host-specific; if the host
+does not support it, use a launcher that changes directory before running Python.
+The Python environment must have the pinned SDK and the existing project dependencies.
+
+Startup and listing defer backend/model imports. Basic search uses the existing
+local embedding model; its first use may download weights if not already cached.
+Advanced search additionally calls Gemini for expansion; answering calls Gemini
+when passages exist. These runtime operations have the existing API/network needs.
+The Streamlit application and its launch command are unchanged.
+
+Backend exceptions are converted to fixed, safe MCP `ToolError` messages, without
+raw exception strings, authorization headers or SDK tracebacks. Existing safe
+expansion diagnostics remain available in successful advanced results. Empty input,
+nonpositive/noninteger top-k (including booleans), and invalid modes are rejected.
+Do not add `print()` calls to the server: stdout is reserved for MCP protocol data;
+any future logging must use stderr and exclude secrets.
+
+### MCP communication smoke test
+
+Run from the project root with the prepared environment active. The smoke client
+launches `app.mcp_server` with the same Python interpreter, `-B`, stdio transport,
+and the project root as the subprocess working directory. It initializes the MCP
+session, verifies exactly the three expected tools, and calls `list_documents`.
+
+```powershell
+python -m scripts.smoke_test_mcp
+python -m scripts.smoke_test_mcp --search-query "How does the system work?"
+python -m scripts.smoke_test_mcp --answer-question "How does the system work?"
+```
+
+Normal smoke tests do not call Gemini. `--search-query` opts into basic retrieval
+with cached embeddings only; missing cached model files cause a failure rather
+than a download. `--answer-question` explicitly opts into basic retrieval with
+`top_k=5` and grounded answer generation, which may call Gemini. The script prints
+the returned answer and source citations. Neither option enables query expansion.
+Use `--timeout SECONDS` to change the overall smoke-test deadline (default 60),
+without changing the existing Gemini request timeout or enabling retries.
+
+A tool's completion PASS requires a successful MCP result and valid structured
+content. Document entries require nonempty `document_id` and `filename` strings
+and nonnegative integer `chunk_count`. Passages require nonempty `text`, `filename`
+and `document_id`, positive integer `page_number`, and nonnegative integer
+`chunk_index`. Answers require nonempty answer text and a sources list; every
+citation requires nonempty `filename`/`document_id`, positive integer
+`source_number`/`page_number`, and nonnegative integer `chunk_index`. Booleans,
+numeric strings, missing fields and null entries are rejected. Empty document,
+passage and source lists remain valid for no-evidence results.
+
+Failures print FAIL and exit nonzero. Backend Gemini timeouts and API failures are
+reported as sanitized MCP tool errors; the current server does not expose their
+underlying category. Transport/deadline failures also terminate the test cleanly.
+An end-to-end PASS is printed only after validation and subprocess cleanup finish.
+
+### Offline tests
+
+`tests/test_mcp_server.py` uses the real SDK's in-memory `Client` and mocks every
+backend. It covers registration, schemas, basic/advanced search, citations, safe
+fallback metadata, document listing, empty results, invalid input, backend failures
+and explicit stdio selection. `tests/test_document_catalog.py` mocks Chroma and
+environment loading to verify batching, configured collection selection, content
+identity grouping, empty/missing storage and invalid metadata. Neither new test
+module calls Gemini, downloads models or opens the project's Chroma database.
+
+`tests/test_smoke_test_mcp.py` mocks the SDK transport/session and covers opt-in
+answer behavior plus malformed and valid response payloads. These tests do not
+start a server or call Gemini. Run this focused suite from the project root:
+
+```powershell
+python -B -m pytest -p no:cacheprovider tests/test_smoke_test_mcp.py -v
+```
+
+Run the complete suite in the working project environment:
+
+```powershell
+.\.venv\Scripts\python.exe -B -m pytest -p no:cacheprovider tests -v
+```
+
+Implementation-time verification: the project `.venv` could not launch because its
+base Python 3.11 executable was missing. The available Anaconda Python 3.13.9 ran
+the full-suite command but pytest stopped during collection with eight errors
+(missing `mcp`, `chromadb`, `langchain_core`, `google.genai` and `pypdf`). Thirteen
+tests were collected; none executed. Four new Python files passed syntax parsing.
+No dependencies were installed and `.venv` was not modified. This is not a passing
+test result; rerun the complete suite in a working project environment.
