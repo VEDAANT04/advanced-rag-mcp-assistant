@@ -1,0 +1,34 @@
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Vector databases
+chroma_db/
+*.sqlite3
+*.db
+
+# Uploaded documents
+uploads/
+data/*.pdf
+data/**/*.pdf
+
+# Logs
+*.log
+
+# IDE settings
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db

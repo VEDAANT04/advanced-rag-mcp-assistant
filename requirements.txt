@@ -1,0 +1,12 @@
+# Runtime packages (Python 3.11+). Bounded ranges; not a tested lockfile.
+pypdf>=5,<7
+langchain-core>=1,<2
+langchain-text-splitters>=1,<2
+sentence-transformers>=5,<6
+chromadb>=1,<2
+python-dotenv>=1,<2
+# Official Google Gen AI SDK
+google-genai>=3,<4
+streamlit>=1.48,<2
+# Offline tests
+pytest>=8,<10
